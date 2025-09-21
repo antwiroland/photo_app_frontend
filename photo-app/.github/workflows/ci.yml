@@ -1,0 +1,69 @@
+name: Deploy Frontend
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  id-token: write   # Required for OIDC
+  contents: read    # Checkout repo
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      # -----------------------------
+      # Step 1: Checkout repo
+      # -----------------------------
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # -----------------------------
+      # Step 2: Configure AWS credentials using OIDC
+      # -----------------------------
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.GITHUB_OIDC_ROLE }} # GitHub secret pointing to the OIDC role ARN
+          aws-region: us-east-1
+          role-session-name: frontend-deploy-session
+
+      # -----------------------------
+      # Step 3: Fetch frontend parameters from SSM (after assuming role)
+      # -----------------------------
+      - name: Fetch frontend parameters from SSM
+        id: fetch-params
+        run: |
+          BUCKET=$(aws ssm get-parameter --name "/photo-lab/frontend/S3BucketName" --query "Parameter.Value" --output text)
+          CF_DIST_ID=$(aws ssm get-parameter --name "/photo-lab/frontend/CloudFrontDistributionId" --query "Parameter.Value" --output text)
+          echo "BUCKET=$BUCKET" >> $GITHUB_ENV
+          echo "CF_DIST_ID=$CF_DIST_ID" >> $GITHUB_ENV
+
+      # -----------------------------
+      # Step 4: Install dependencies
+      # -----------------------------
+      - name: Install dependencies
+        run: npm install
+
+      # -----------------------------
+      # Step 5: Build frontend
+      # -----------------------------
+      - name: Build frontend
+        run: npm run build
+
+      # -----------------------------
+      # Step 6: Sync build artifacts to S3
+      # -----------------------------
+      - name: Sync build to S3
+        run: aws s3 sync dist/ s3://$BUCKET --delete
+
+      # -----------------------------
+      # Step 7: Invalidate CloudFront cache
+      # -----------------------------
+      - name: Invalidate CloudFront cache
+        run: |
+          aws cloudfront create-invalidation \
+            --distribution-id $CF_DIST_ID \
+            --paths "/*"
